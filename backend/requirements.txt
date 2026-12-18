@@ -1,0 +1,17 @@
+# Pinned to the versions the test suite runs against. Bump deliberately, then run `pytest tests`.
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+langchain==1.5.2
+langchain-core==1.8.4
+langchain-groq==1.2.1
+langchain-qdrant==1.1.0
+langchain-text-splitters==1.1.3
+langgraph==1.2.24
+qdrant-client==1.20.0
+fastembed==0.9.1
+upstash-redis==1.9.0
+requests==2.34.2
+pydantic==2.14.4
+python-dotenv==1.2.4
+apscheduler==3.11.3
+pypdf==7.1.1
