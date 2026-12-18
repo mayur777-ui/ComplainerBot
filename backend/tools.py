@@ -552,6 +552,8 @@ def create_employee_record(
         "leave_balance": leave_balance,
         "is_new_joiner": True,
         "onboarding_tasks_created": len(tasks),
+        "email_sent": False,
+        "login_note": "No email was sent. Share the work email and default employee password manually, and advise the user to change their password after logging in.",
     }, None
 
 
