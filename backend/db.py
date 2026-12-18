@@ -48,7 +48,8 @@ SCHEMA = [
         role TEXT,
         manager TEXT,
         leave_balance INTEGER,
-        email TEXT
+        email TEXT,
+        is_new_joiner INTEGER DEFAULT 0
     )""",
     """CREATE TABLE IF NOT EXISTS tickets (
         id TEXT PRIMARY KEY,
@@ -100,6 +101,7 @@ MIGRATIONS = [
     "ALTER TABLE tickets ADD COLUMN resolved_by_kb INTEGER DEFAULT 0",
     "ALTER TABLE tickets ADD COLUMN employee_id TEXT",
     "ALTER TABLE tickets ADD COLUMN notion_page_id TEXT",
+    "ALTER TABLE employees ADD COLUMN is_new_joiner INTEGER DEFAULT 0",
     """CREATE TABLE IF NOT EXISTS leave_requests (
         id TEXT PRIMARY KEY,
         employee_id TEXT NOT NULL,

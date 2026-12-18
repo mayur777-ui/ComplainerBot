@@ -192,7 +192,7 @@ function App() {
   const navItems = [
     { key: "chat", label: "Desk", icon: <IconChat /> },
     { key: "tickets", label: auth.role === "admin" ? "All Tickets" : "My Tickets", icon: <IconTicket /> },
-    ...(auth.employee_id ? [{ key: "onboarding", label: "Onboarding", icon: <IconChecklist /> }] : []),
+    ...(auth.is_new_joiner ? [{ key: "onboarding", label: "Onboarding", icon: <IconChecklist /> }] : []),
     ...(auth.role === "admin"
       ? [
           { key: "employees", label: "Employees", icon: <IconUsers /> },
@@ -258,9 +258,18 @@ function App() {
         </header>
 
         <main className="workspace-body">
-          {tab === "chat" && <Chat userName={auth.name} />}
+          {tab === "chat" && <Chat userName={auth.name} isNewJoiner={auth.is_new_joiner} />}
           {tab === "tickets" && <Tickets />}
-          {tab === "onboarding" && <Onboarding />}
+          {tab === "onboarding" && auth.is_new_joiner && (
+            <Onboarding
+              onCompleted={() => {
+                const updated = { ...auth, is_new_joiner: false };
+                setStoredAuth(updated);
+                setAuth(updated);
+                setTab("chat");
+              }}
+            />
+          )}
           {tab === "employees" && auth.role === "admin" && <Employees />}
           {tab === "admin" && auth.role === "admin" && <Admin />}
         </main>

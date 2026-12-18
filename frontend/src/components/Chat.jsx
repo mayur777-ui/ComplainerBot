@@ -3,11 +3,11 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "../api";
 
-const SUGGESTIONS = [
-  { tag: "Onboarding", text: "Show my onboarding checklist" },
+const BASE_SUGGESTIONS = [
   { tag: "HR Policy", text: "How many casual leave days do I get per year?" },
   { tag: "IT Support", text: "My VPN won't connect. What should I try?" },
   { tag: "Grievance", text: "My laptop charger is broken urgently, please open a ticket." },
+  { tag: "Policy", text: "What is the employee grievance redressal SLA?" },
 ];
 
 const SLOW_NOTICE_MS = 8000;
@@ -30,7 +30,10 @@ function initials(name) {
     .join("");
 }
 
-export default function Chat({ userName }) {
+export default function Chat({ userName, isNewJoiner }) {
+  const suggestions = isNewJoiner
+    ? [{ tag: "Onboarding", text: "Show my onboarding checklist" }, ...BASE_SUGGESTIONS.slice(0, 3)]
+    : BASE_SUGGESTIONS;
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -93,7 +96,7 @@ export default function Chat({ userName }) {
             <h3>What can we help you resolve today?</h3>
             <p className="chat-empty">Ask about company policies, file a grievance or IT ticket, or track your onboarding.</p>
             <div className="suggestions-grid">
-              {SUGGESTIONS.map((s) => (
+              {suggestions.map((s) => (
                 <button key={s.text} type="button" className="suggestion-card" onClick={() => send(s.text)}>
                   <span className="suggestion-tag">{s.tag}</span>
                   <span>{s.text}</span>

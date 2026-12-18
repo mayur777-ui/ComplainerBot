@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { api } from "../api";
 
-export default function Onboarding() {
+export default function Onboarding({ onCompleted }) {
   const [tasks, setTasks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -27,6 +27,9 @@ export default function Onboarding() {
     try {
       const updated = await api.updateOnboardingTask(task.id, next);
       setTasks((prev) => prev.map((t) => (t.id === task.id ? updated : t)));
+      if (updated.onboarding_completed && onCompleted) {
+        onCompleted();
+      }
     } catch (err) {
       setError(err.message);
     }

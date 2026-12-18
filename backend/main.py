@@ -36,6 +36,9 @@ from tools import (
     log_ticket_event, decide_leave_request,
     summarize_meeting, get_digest,
     create_onboarding_for_employee,
+    create_employee_record,
+    is_employee_new_joiner,
+    sync_onboarding_completion,
     _hours_since, SLA_HOURS, report_period_key,
 )
 from integrations import handle_slack_event, should_process_slack_event
@@ -245,6 +248,8 @@ async def ask(req: AskRequest, request: Request):
         history = []
 
     user = getattr(request.state, "user", None) or _resolve_request_user(request)
+    if user and user.get("employee_id"):
+        user = {**user, "is_new_joiner": await run_in_threadpool(is_employee_new_joiner, user["employee_id"])}
     try:
         result = await run_in_threadpool(run_agent, req.question, history, user)
     except Exception as e:
@@ -275,15 +280,21 @@ async def ask(req: AskRequest, request: Request):
 async def login(body: LoginRequest):
     email = body.email.strip()
     if email.lower() == ADMIN_EMAIL.lower() and hmac.compare_digest(body.password, ADMIN_PASSWORD):
-        user = {"role": "admin", "name": "Admin", "email": ADMIN_EMAIL, "employee_id": None}
+        user = {"role": "admin", "name": "Admin", "email": ADMIN_EMAIL, "employee_id": None, "is_new_joiner": False}
         return {"token": _create_token(user), **user}
 
     rows = rows_to_dicts(await run_in_threadpool(
-        execute, "SELECT id, name, email FROM employees WHERE LOWER(email) = LOWER(?) LIMIT 1", [email]
+        execute, "SELECT id, name, email, COALESCE(is_new_joiner, 0) AS is_new_joiner FROM employees WHERE LOWER(email) = LOWER(?) LIMIT 1", [email]
     ))
     if rows and hmac.compare_digest(body.password, USER_PASSWORD):
         emp = rows[0]
-        user = {"role": "user", "name": emp["name"], "email": emp["email"], "employee_id": emp["id"]}
+        user = {
+            "role": "user",
+            "name": emp["name"],
+            "email": emp["email"],
+            "employee_id": emp["id"],
+            "is_new_joiner": bool(emp.get("is_new_joiner")),
+        }
         return {"token": _create_token(user), **user}
 
     raise HTTPException(status_code=401, detail={"error": "Invalid email or password", "code": "INVALID_CREDENTIALS"})
@@ -294,6 +305,8 @@ async def me(request: Request):
     user = getattr(request.state, "user", None) or _resolve_request_user(request)
     if not user:
         raise HTTPException(status_code=401, detail={"error": "Not authenticated", "code": "UNAUTHORIZED"})
+    if user.get("employee_id"):
+        user = {**user, "is_new_joiner": await run_in_threadpool(is_employee_new_joiner, user["employee_id"])}
     return user
 
 
@@ -350,37 +363,28 @@ async def list_employees(
 
 @app.post("/employees", dependencies=ADMIN)
 async def create_employee(body: EmployeeCreate):
-    existing = rows_to_dicts(await run_in_threadpool(
-        execute, "SELECT id FROM employees WHERE LOWER(email) = LOWER(?)", [body.email.strip()]
-    ))
-    if existing:
-        raise HTTPException(status_code=400, detail={"error": "An employee with this email already exists", "code": "DUPLICATE_EMAIL"})
-    rows = rows_to_dicts(await run_in_threadpool(execute, "SELECT id FROM employees"))
-    nums = [int(r["id"][3:]) for r in rows if r["id"].startswith("EMP") and r["id"][3:].isdigit()]
-    new_id = f"EMP{(max(nums, default=20) + 1):03d}"
-    await run_in_threadpool(
-        execute,
-        "INSERT INTO employees (id, name, department, role, manager, leave_balance, email) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        [new_id, body.name.strip(), body.department.strip(), body.role.strip(), body.manager.strip(), body.leave_balance, body.email.strip()],
+    emp, err = await run_in_threadpool(
+        create_employee_record,
+        body.name,
+        body.email,
+        body.department,
+        body.role,
+        body.manager,
+        body.leave_balance,
     )
-    tasks = await run_in_threadpool(create_onboarding_for_employee, new_id)
-    return {
-        "id": new_id,
-        "name": body.name.strip(),
-        "department": body.department.strip(),
-        "role": body.role.strip(),
-        "manager": body.manager.strip(),
-        "leave_balance": body.leave_balance,
-        "email": body.email.strip(),
-        "onboarding_tasks_created": len(tasks),
-    }
+    if err:
+        raise HTTPException(status_code=400, detail={"error": err, "code": "DUPLICATE_EMAIL"})
+    return emp
 
 
 @app.get("/onboarding")
 async def list_onboarding(request: Request, employee_id: Optional[str] = Query(None)):
-    target_id = employee_id if (_is_admin(request) and employee_id) else _current_employee_id(request)
+    is_admin = _is_admin(request)
+    target_id = employee_id if (is_admin and employee_id) else _current_employee_id(request)
     if not target_id:
         return []
+    if not is_admin and not await run_in_threadpool(is_employee_new_joiner, target_id):
+        raise HTTPException(status_code=403, detail={"error": "Onboarding is only enabled for new joiners", "code": "FORBIDDEN"})
     return await run_in_threadpool(create_onboarding_for_employee, target_id)
 
 
@@ -394,13 +398,17 @@ async def update_onboarding_task(task_id: str, body: OnboardingTaskUpdate, reque
     if not rows:
         raise HTTPException(status_code=404, detail={"error": "Onboarding task not found", "code": "NOT_FOUND"})
     task = rows[0]
-    if not _is_admin(request) and task.get("employee_id") != _current_employee_id(request):
+    is_admin = _is_admin(request)
+    if not is_admin and task.get("employee_id") != _current_employee_id(request):
         raise HTTPException(status_code=403, detail={"error": "You can only update your own onboarding tasks", "code": "FORBIDDEN"})
+    if not is_admin and not await run_in_threadpool(is_employee_new_joiner, task["employee_id"]):
+        raise HTTPException(status_code=403, detail={"error": "Onboarding access is not active for your account", "code": "FORBIDDEN"})
     completed_at = datetime.now(timezone.utc).isoformat() if body.status == "done" else None
     await run_in_threadpool(
         execute, "UPDATE onboarding_tasks SET status = ?, completed_at = ? WHERE id = ?", [body.status, completed_at, task_id]
     )
-    return {**task, "status": body.status, "completed_at": completed_at}
+    all_done = await run_in_threadpool(sync_onboarding_completion, task["employee_id"])
+    return {**task, "status": body.status, "completed_at": completed_at, "onboarding_completed": all_done}
 
 
 @app.get("/departments", dependencies=ADMIN)

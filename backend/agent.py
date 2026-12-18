@@ -15,6 +15,8 @@ from tools import (
     get_digest,
     get_onboarding_checklist,
     complete_onboarding_task,
+    grant_onboarding_access,
+    create_employee_user,
     set_current_user,
     reset_current_user,
 )
@@ -39,6 +41,7 @@ Rules:
   Never guess between employees.
 - Before calling apply_leave, confirm the employee and number of days if not explicitly clear.
   Requests over a few days become pending and need manager approval — say so.
+- For HR/Admin requests to create a new employee user, ensure name, email, department, and role are provided (ask if missing), then call create_employee_user.
 - If no tool is relevant, answer from your knowledge and be honest about uncertainty.
 - Be concise and professional."""
 
@@ -74,6 +77,8 @@ def get_agent():
             get_digest,
             get_onboarding_checklist,
             complete_onboarding_task,
+            grant_onboarding_access,
+            create_employee_user,
         ],
         system_prompt=SYSTEM_PROMPT,
     )
@@ -85,7 +90,10 @@ def run_agent(question: str, chat_history: list[BaseMessage], user: dict | None 
     agent = get_agent()
     prompt = question
     if user and user.get("employee_id"):
-        prompt = f"[Logged-in user: {user.get('name')} ({user.get('employee_id')}), role={user.get('role')}]\n{question}"
+        nj = "yes (new joiner — guide step-by-step)" if user.get("is_new_joiner") else "no"
+        prompt = f"[Logged-in user: {user.get('name')} ({user.get('employee_id')}), role={user.get('role')}, new_joiner={nj}]\n{question}"
+    elif user:
+        prompt = f"[Logged-in user: {user.get('name')}, role={user.get('role')}]\n{question}"
     messages = chat_history + [HumanMessage(content=prompt)]
     tok = set_current_user(user)
     try:

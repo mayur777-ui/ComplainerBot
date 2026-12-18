@@ -472,18 +472,32 @@ def get_digest(identifier: str) -> dict:
 
 
 DEFAULT_ONBOARDING_TASKS = [
-    ("Set up laptop & Cisco AnyConnect VPN", "IT"),
-    ("Activate work email & Slack workspace", "IT"),
-    ("Upload PAN, Aadhaar & bank details for payroll", "HR"),
-    ("Review Leave, WFH & Grievance policies", "HR"),
-    ("Complete 1:1 intro with reporting manager", "Team"),
+    ("Step 1: Set up laptop & Cisco AnyConnect VPN", "IT"),
+    ("Step 2: Activate work email & Slack workspace", "IT"),
+    ("Step 3: Upload PAN, Aadhaar & bank details for payroll", "HR"),
+    ("Step 4: Review Leave, WFH & Grievance policies", "HR"),
+    ("Step 5: Complete 1:1 intro with reporting manager", "Team"),
 ]
+
+
+def is_employee_new_joiner(employee_id: str) -> bool:
+    rows = rows_to_dicts(execute("SELECT is_new_joiner FROM employees WHERE id = ?", [employee_id]))
+    return bool(rows and rows[0].get("is_new_joiner"))
+
+
+def sync_onboarding_completion(employee_id: str) -> bool:
+    """If all onboarding tasks are done, revoke is_new_joiner permission and return True."""
+    tasks = rows_to_dicts(execute("SELECT status FROM onboarding_tasks WHERE employee_id = ?", [employee_id]))
+    if tasks and all(t["status"] == "done" for t in tasks):
+        execute("UPDATE employees SET is_new_joiner = 0 WHERE id = ?", [employee_id])
+        return True
+    return False
 
 
 def create_onboarding_for_employee(employee_id: str) -> list[dict]:
     """Create default onboarding checklist tasks if the employee doesn't have any yet."""
     existing = rows_to_dicts(execute(
-        "SELECT * FROM onboarding_tasks WHERE employee_id = ? ORDER BY created_at ASC", [employee_id]
+        "SELECT * FROM onboarding_tasks WHERE employee_id = ? ORDER BY rowid ASC", [employee_id]
     ))
     if existing:
         return existing
@@ -500,14 +514,101 @@ def create_onboarding_for_employee(employee_id: str) -> list[dict]:
     return created
 
 
+def create_employee_record(
+    name: str,
+    email: str,
+    department: str,
+    role: str,
+    manager: str = "CEO",
+    leave_balance: int = 18,
+) -> tuple[Optional[dict], Optional[str]]:
+    """Create an employee row marked as a new joiner with default onboarding steps."""
+    clean_email = email.strip()
+    existing = rows_to_dicts(execute(
+        "SELECT id FROM employees WHERE LOWER(email) = LOWER(?)", [clean_email]
+    ))
+    if existing:
+        return None, f"An employee with email '{clean_email}' already exists."
+    rows = rows_to_dicts(execute("SELECT id FROM employees"))
+    nums = [int(r["id"][3:]) for r in rows if r["id"].startswith("EMP") and r["id"][3:].isdigit()]
+    new_id = f"EMP{(max(nums, default=20) + 1):03d}"
+    clean_name = name.strip()
+    clean_dept = department.strip()
+    clean_role = role.strip()
+    clean_mgr = (manager or "CEO").strip()
+    execute(
+        "INSERT INTO employees (id, name, department, role, manager, leave_balance, email, is_new_joiner) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
+        [new_id, clean_name, clean_dept, clean_role, clean_mgr, leave_balance, clean_email],
+    )
+    tasks = create_onboarding_for_employee(new_id)
+    return {
+        "id": new_id,
+        "name": clean_name,
+        "email": clean_email,
+        "department": clean_dept,
+        "role": clean_role,
+        "manager": clean_mgr,
+        "leave_balance": leave_balance,
+        "is_new_joiner": True,
+        "onboarding_tasks_created": len(tasks),
+    }, None
+
+
 @tool
-def get_onboarding_checklist(employee_id: Optional[str] = None) -> dict:
-    """Get the onboarding checklist tasks for the logged-in employee (or specified employee_id for admins)."""
+def create_employee_user(
+    name: str,
+    email: str,
+    department: str,
+    role: str,
+    manager: str = "CEO",
+    leave_balance: int = 18,
+) -> dict:
+    """HR/Admin only: create a new employee user account with department, role, email, and manager, and enable their onboarding steps."""
     try:
         user = _current_user.get()
-        target_id = employee_id if (user and user.get("role") == "admin" and employee_id) else (user.get("employee_id") if user else employee_id)
+        if user and user.get("role") != "admin":
+            return {"error": "Access denied: only HR/Admin can create new employees."}
+        emp, err = create_employee_record(name, email, department, role, manager, leave_balance)
+        return {"error": err} if err else emp
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@tool
+def grant_onboarding_access(identifier: str) -> dict:
+    """HR/Admin only: mark an employee (by ID or name) as a new joiner and create their onboarding steps."""
+    try:
+        user = _current_user.get()
+        if user and user.get("role") != "admin":
+            return {"error": "Access denied: only HR/Admin can grant onboarding access."}
+        emp, err = resolve_employee(identifier)
+        if err:
+            return {"error": err}
+        execute("UPDATE employees SET is_new_joiner = 1 WHERE id = ?", [emp["id"]])
+        tasks = create_onboarding_for_employee(emp["id"])
+        return {
+            "employee_id": emp["id"],
+            "name": emp["name"],
+            "is_new_joiner": True,
+            "onboarding_steps": len(tasks),
+            "message": f"Onboarding access granted to {emp['name']} ({emp['id']}).",
+        }
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@tool
+def get_onboarding_checklist(employee_id: Optional[str] = None) -> dict:
+    """Get onboarding steps for the logged-in new joiner (or any employee_id for HR/Admin)."""
+    try:
+        user = _current_user.get()
+        is_admin = bool(user and user.get("role") == "admin")
+        target_id = employee_id if (is_admin and employee_id) else (user.get("employee_id") if user else employee_id)
         if not target_id:
             return {"error": "No employee_id available for onboarding checklist."}
+        if not is_admin and not is_employee_new_joiner(target_id):
+            return {"error": "Onboarding checklist is only enabled for new joiners. Ask HR/Admin to enable it."}
         tasks = create_onboarding_for_employee(target_id)
         done = sum(1 for t in tasks if t["status"] == "done")
         return {"employee_id": target_id, "completed": done, "total": len(tasks), "tasks": tasks}
@@ -517,18 +618,28 @@ def get_onboarding_checklist(employee_id: Optional[str] = None) -> dict:
 
 @tool
 def complete_onboarding_task(task_id: str) -> dict:
-    """Mark an onboarding checklist task (e.g. ONB-123456) as done for the logged-in employee."""
+    """Mark an onboarding step (e.g. ONB-123456) as done. Auto-revokes onboarding access when all steps finish."""
     try:
         user = _current_user.get()
+        is_admin = bool(user and user.get("role") == "admin")
         rows = rows_to_dicts(execute("SELECT * FROM onboarding_tasks WHERE id = ?", [task_id]))
         if not rows:
             return {"error": f"No onboarding task found with id '{task_id}'"}
         task = rows[0]
-        if user and user.get("role") != "admin" and task.get("employee_id") != user.get("employee_id"):
+        if not is_admin and task.get("employee_id") != (user.get("employee_id") if user else None):
             return {"error": "You can only update your own onboarding tasks."}
+        if not is_admin and not is_employee_new_joiner(task["employee_id"]):
+            return {"error": "Onboarding access is not active for your account."}
         now = datetime.now(timezone.utc).isoformat()
         execute("UPDATE onboarding_tasks SET status = 'done', completed_at = ? WHERE id = ?", [now, task_id])
-        return {"id": task_id, "title": task["title"], "status": "done", "completed_at": now}
+        all_done = sync_onboarding_completion(task["employee_id"])
+        return {
+            "id": task_id,
+            "title": task["title"],
+            "status": "done",
+            "completed_at": now,
+            "onboarding_completed": all_done,
+        }
     except Exception as e:
         return {"error": str(e)}
 
